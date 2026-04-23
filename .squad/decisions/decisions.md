@@ -118,3 +118,17 @@ Impact: ETFs no longer sold on same short-term triggers as individual stocks; 14
 **Files Modified:** `server/src/services/tradingEngine.ts`, `server/src/services/scheduler.ts`
 
 ---
+
+## Deployment & Infrastructure
+
+### Nginx Proxy Host Header Fix for Azure Container Apps
+**Date:** 2025-01-30  
+**Contributors:** Muldoon (Backend Dev)  
+**Status:** Implemented
+
+The deployed APEX app was returning Azure's "Error 404 - This Container App is stopped or does not exist" when the client nginx proxied API requests to the internal API container. Root cause: `nginx.conf.template` used `proxy_set_header Host $host`, setting the Host header to the client's public hostname rather than the API's internal hostname. Azure Container Apps uses the Host header for internal routing via Envoy proxy; receiving a mismatched header resulted in 404.
+
+Solution: Changed proxy configuration to `proxy_set_header Host $proxy_host`, which uses nginx's variable containing the hostname from the `proxy_pass` directive. This tells Azure Container Apps to route the request to the correct internal container.
+
+**Files Changed:** `nginx/nginx.conf.template` (line 16)  
+**Commit:** `b1871e9` - fix: use $proxy_host for nginx API proxy Host header
