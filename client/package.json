@@ -13,7 +13,7 @@
     "@apex/shared": "*",
     "react": "^19.0.0",
     "react-dom": "^19.0.0",
-    "react-router-dom": "^7.1.0",
+    "react-router-dom": "^7.18.7",
     "recharts": "^2.15.0",
     "@tanstack/react-query": "^5.62.0"
   },
@@ -22,6 +22,6 @@
     "@types/react-dom": "^19.0.0",
     "@vitejs/plugin-react": "^4.3.0",
     "typescript": "^5.7.0",
-    "vite": "^6.0.0"
+    "vite": "^6.4.6"
   }
 }
