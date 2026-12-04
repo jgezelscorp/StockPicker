@@ -77,11 +77,17 @@ jobs:
 
       - name: Build and push API image
         if: ${{ github.event_name != 'workflow_dispatch' || !inputs.clientOnly }}
+        env:
+          ACR_LOGIN_SERVER: ${{ steps.registry.outputs.acrLoginServer }}
+          IMAGE_TAG: ${{ github.sha }}
         run: |
-          docker build -f Dockerfile.api \
-            -t ${{ steps.registry.outputs.acrLoginServer }}/apex-api:${{ github.sha }} \
-            .
-          docker push ${{ steps.registry.outputs.acrLoginServer }}/apex-api:${{ github.sha }}
+          set -euo pipefail
+          IMAGE="$ACR_LOGIN_SERVER/apex-api:$IMAGE_TAG"
+          docker build -f Dockerfile.api -t "$IMAGE" .
+          VERSION=$(docker run --rm --entrypoint node "$IMAGE" -v)
+          echo "$VERSION"
+          [[ "$VERSION" == "v26.14.0" ]]
+          docker push "$IMAGE"
 
       - name: Build and push Client image
         id: client
