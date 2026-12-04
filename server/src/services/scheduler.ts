@@ -1,4 +1,4 @@
-import cron from 'node-cron';
+import cron, { type ScheduledTask } from 'node-cron';
 import { getDb } from '../db';
 import { DEFAULT_SCHEDULER_CONFIG, DEFAULT_SIGNAL_WEIGHTS, type SchedulerConfig, type PipelineRunResult } from '../types';
 import { fetchStockQuote, fetchHistoricalPrices, fetchFundamentals, fetchExtendedFundamentals, refreshPositionPrices, purgeExpiredCache } from './marketData';
@@ -21,7 +21,7 @@ import { logActivity } from './activityLogger';
 import { runEventDrivenDiscovery } from './eventDrivenDiscovery';
 import { monitorNewsAndReact } from './reactiveNewsMonitor';
 
-let activeTasks: cron.ScheduledTask[] = [];
+let activeTasks: ScheduledTask[] = [];
 
 // ─── Signal Generation from Market Data ─────────────────────────
 
