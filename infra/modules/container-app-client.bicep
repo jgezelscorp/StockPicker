@@ -13,6 +13,9 @@ param acrName string
 @description('Container image tag')
 param imageTag string
 
+@description('Immutable frontend image reference; defaults to the tagged image for manual deployments')
+param clientImage string = ''
+
 @description('Internal URL of the API container app')
 param apiUrl string
 
@@ -50,7 +53,7 @@ resource clientApp 'Microsoft.App/containerApps@2024-03-01' = {
       containers: [
         {
           name: 'apex-client'
-          image: '${acrLoginServer}/apex-client:${imageTag}'
+          image: empty(clientImage) ? '${acrLoginServer}/apex-client:${imageTag}' : clientImage
           resources: {
             cpu: json('0.25')
             memory: '0.5Gi'

@@ -101,7 +101,7 @@ jobs:
           docker build -f Dockerfile.client -t "$IMAGE" .
           VERSION=$(docker run --rm --entrypoint nginx "$IMAGE" -v 2>&1)
           echo "$VERSION"
-          [[ "$VERSION" == "nginx version: nginx/1.30.7" ]]
+          [[ "$VERSION" == "nginx version: nginx/1.30.9" ]]
           docker run --rm --env API_URL=http://127.0.0.1 "$IMAGE" nginx -t
           CONTAINER_ID=$(docker run --detach \
             --env API_URL=http://127.0.0.1 \
@@ -129,6 +129,7 @@ jobs:
             --parameters \
               environmentName=apex \
               imageTag=${{ github.sha }} \
+              clientImage=${{ steps.client.outputs.image }} \
               finnhubApiKey=${{ secrets.FINNHUB_API_KEY }} \
               alphaVantageApiKey="${{ secrets.ALPHA_VANTAGE_MCP_API_KEY || 'not-configured' }}" \
               azureOpenaiApiKey=${{ secrets.AZURE_OPENAI_API_KEY }} \
@@ -153,8 +154,35 @@ jobs:
       - name: Check frontend and API health
         env:
           AZURE_RG: ${{ secrets.AZURE_RG }}
+          CLIENT_IMAGE: ${{ steps.client.outputs.image }}
         run: |
           set -euo pipefail
+          READY=false
+          for ATTEMPT in $(seq 1 36); do
+            APP=$(az containerapp show --resource-group "$AZURE_RG" --name apex-client --output json)
+            REVISION=$(jq -r '.properties.latestRevisionName' <<< "$APP")
+            ACTUAL_IMAGE=$(jq -r '.properties.template.containers[] | select(.name == "apex-client") | .image' <<< "$APP")
+            [[ "$ACTUAL_IMAGE" == "$CLIENT_IMAGE" ]]
+            HEALTH=$(az containerapp revision show \
+              --resource-group "$AZURE_RG" --name apex-client --revision "$REVISION" \
+              --query properties.healthState --output tsv)
+            ACTIVE_REVISIONS=$(az containerapp revision list \
+              --resource-group "$AZURE_RG" --name apex-client --all \
+              --query "[?properties.active].name" --output tsv)
+            if [[ "$HEALTH" == "Healthy" && "$ACTIVE_REVISIONS" == "$REVISION" ]] && \
+              jq --exit-status --arg revision "$REVISION" \
+                '.properties.latestReadyRevisionName == $revision and
+                 .properties.configuration.activeRevisionsMode == "Single" and
+                 (.properties.configuration.ingress.traffic | length == 1) and
+                 (.properties.configuration.ingress.traffic[0] |
+                   .weight == 100 and (.latestRevision == true or .revisionName == $revision))' \
+                <<< "$APP" > /dev/null; then
+              READY=true
+              break
+            fi
+            sleep 5
+          done
+          [[ "$READY" == "true" ]]
           CLIENT_FQDN=$(az containerapp show \
             --resource-group "$AZURE_RG" \
             --name apex-client \

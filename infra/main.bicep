@@ -9,6 +9,9 @@ param location string = resourceGroup().location
 @description('Container image tag (typically git SHA)')
 param imageTag string
 
+@description('Immutable frontend image reference; defaults to the tagged image for manual deployments')
+param clientImage string = ''
+
 @description('Finnhub API key')
 @secure()
 param finnhubApiKey string
@@ -75,6 +78,7 @@ module containerAppClient 'modules/container-app-client.bicep' = {
     acrLoginServer: acr.outputs.acrLoginServer
     acrName: acr.outputs.acrName
     imageTag: imageTag
+    clientImage: clientImage
     apiUrl: 'https://${containerAppApi.outputs.fqdn}'
   }
 }
