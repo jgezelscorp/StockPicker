@@ -3289,3 +3289,32 @@ When Jan G. grants the service principal **Owner** or **User Access Administrato
 - **API FQDN:** apex-api.internal.jollyflower-67b1d43f.swedencentral.azurecontainerapps.io
 - **Status:** ✅ LIVE
 
+---
+
+## Upgrade Node.js Runtime to 26.14.0 Active LTS & better-sqlite3 v13 (2026-12-04)
+
+**By:** Muldoon (Backend Dev)  
+**Status:** Implemented (branch `chore/upgrade-node-26-lts`, awaiting merge)  
+**Date:** 2026-12-04
+
+### Context
+
+The API container (`Dockerfile.api`) was still on unpinned `node:20-alpine` and the client build stages (`Dockerfile.client`) were on `node:22.23.5-alpine`. The user requested upgrading to the latest Node.js LTS release with all security patches applied and verifying end-to-end functionality.
+
+### Decision
+
+1. **Pin Node.js 26.14.0 LTS (`Lithium`) by digest** across all Node stages in `Dockerfile.api` and `Dockerfile.client`:
+   `node:26.14.0-alpine@sha256:0b8e30cad39525bc7475b098af04fae90f37a981945a51bc129288087ec9129f`
+   (Includes all patches from the Nov 11, 2026 Node.js security release `v26.13.1`.)
+2. **Preserve `nginx:1.30.7-alpine`** digest-pinned runtime stage in `Dockerfile.client`.
+3. **Upgrade `better-sqlite3` from `^11.7.0` to `^13.2.0`** in `server/package.json` (and `package-lock.json`):
+   - `better-sqlite3@11.10.0` fails native compilation against Node 26 due to removed V8 APIs.
+   - `better-sqlite3@13.2.0` uses N-API (`node-addon-api@^8.0.0`), requires Node >= 22, and compiles/runs cleanly on Node 26.
+4. **Use `npm ci --ignore-scripts` in `Dockerfile.api` Stage 1 (`deps`)** so TypeScript builds do not require Python/C++ toolchains in the deps stage; native compilation remains in Stage 3 (`production`) with `python3 make g++`.
+5. **Enforce `node -v == v26.14.0` in `.github/workflows/deploy.yml`** before pushing `apex-api`, mirroring the `nginx -v` check on `apex-client`.
+
+### Impact
+
+- **Local dev / CI:** Requires Node >= 22 (`better-sqlite3@^13.2.0` engine constraint); Node 26.14.0 LTS recommended.
+- **No public API or schema changes.** All 82 server unit tests, full workspace build, and end-to-end Docker container health checks pass.
+

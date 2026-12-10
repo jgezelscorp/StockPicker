@@ -132,3 +132,28 @@ Solution: Changed proxy configuration to `proxy_set_header Host $proxy_host`, wh
 
 **Files Changed:** `nginx/nginx.conf.template` (line 16)  
 **Commit:** `b1871e9` - fix: use $proxy_host for nginx API proxy Host header
+
+### Security Dependency Patching & GitHub Actions Node 24 Upgrade
+**Date:** 2026-12-04  
+**Contributors:** Muldoon (Backend Dev)  
+**Status:** Approved
+
+Resolved all 90 open GitHub Dependabot vulnerability alerts (5 critical, 32 high, 47 medium, 6 low) across 317 locked packages without requiring `package.json` overrides or breaking changes. Upgraded GitHub Actions workflow steps to Node 24 runners.
+
+**Key Technical Choices:**
+1. **Express 4.22.3:** Patches proxy-addr (critical), body-parser (high), qs (medium) without Express 5 breaking changes.
+2. **node-cron 4.6.0:** Eliminates uuid@8.3.2 dependency; `scheduler.ts` updated to import ScheduledTask type directly.
+3. **vitest 4.1.12 + vite 6.4.6:** Aligns versions, eliminates nested vite@5.4.21/esbuild@0.21.5 stack; all 82 tests pass.
+4. **axios 1.21.1, react-router-dom 7.18.7, tsx 4.23.15:** Patches transitive vulnerabilities.
+5. **Lockfile hygiene:** Normalized all 323 tarball URLs in `package-lock.json` to `https://registry.npmjs.org/` (compliance).
+6. **GitHub Actions:** Upgraded `.github/workflows/deploy.yml` to `actions/checkout@v7` and `azure/login@v3` (Node 24 compatible).
+
+**Verification:**
+- OSV/GHSA audit across 317 locked packages: **0 vulnerabilities**
+- TypeScript typechecks, full build, 82/82 server tests: all pass
+- Docker builds (api + client) and end-to-end smoke tests: verified
+
+**Impact:**
+- All Dependabot critical/high severity vulnerabilities eliminated
+- Zero breaking changes; existing signals and analytics continue unchanged
+- GitHub Actions workflows now Node 24 compatible

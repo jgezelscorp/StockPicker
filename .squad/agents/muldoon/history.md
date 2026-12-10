@@ -25,6 +25,27 @@ Grant and Malcolm completed two major architectural initiatives (multi-strategy 
 
 Key decisions merged into `.squad/decisions.md` (including deployment ACR decision).
 
+## 2026-12-04 — Node.js 26 LTS Upgrade & better-sqlite3 Compatibility
+
+**UPGRADE COMPLETE (09:07 UTC):**
+- ✅ Dockerfile.api: Digest-pinned Node 26.14.0-alpine
+- ✅ Dockerfile.client: Digest-pinned Node 26.14.0-alpine build stages, nginx:1.30.7-alpine runtime
+- ✅ better-sqlite3: v11.7.0 → v13.2.0 (N-API, Node 22+ required)
+- ✅ All 82 server tests passing
+- ✅ Docker runtime validation: both API and Client containers healthy
+- ✅ Branch: `chore/upgrade-node-26-lts` (uncommitted, awaiting user review)
+
+**Key work:**
+- Upgraded to latest Node.js LTS (Lithium) with all Nov 2026 security patches
+- Digest-pinned all base images (immutable in CI/CD and production)
+- Updated .github/workflows/deploy.yml with node -v smoke check before image push
+- better-sqlite3 v13 uses stable N-API (no deprecation warnings on Node 26)
+- Regenerated server/package-lock.json for reproducible builds
+
+**Decision documented:** `.squad/decisions.md` merged with full implementation details and future upgrade path to managed identity.
+
+**Next Phase:** User reviews branch; developers update local Node to 26.14.0 LTS or run `npm ci` to rebuild native modules.
+
 ## Learnings
 
 ### 2026-04-22 — First Successful Azure Deployment (Run #9)
@@ -243,3 +264,20 @@ Key decisions merged into `.squad/decisions.md` (including deployment ACR decisi
   - Fixed health probe paths from `/api/status` to `/api/health` (matches actual Express route in `server/src/index.ts`).
 - **Pattern:** Sensitive values (API keys, endpoint URLs) go through Container Apps secrets → secretRef. Non-sensitive config (deployment name, API version) are plain env var values.
 - **Key files:** `Dockerfile.client`, `Dockerfile.api`, `nginx/nginx.conf.template`, `infra/main.bicep`, `infra/modules/*.bicep`, `.github/workflows/deploy.yml`.
+
+### 2026-12-04 — Node.js 26.14.0 LTS Upgrade & better-sqlite3 v13
+- **Runtime upgrade:** Pinned all Node build/runtime stages in `Dockerfile.api` (3 stages) and `Dockerfile.client` (2 build stages) to `node:26.14.0-alpine@sha256:0b8e30cad39525bc7475b098af04fae90f37a981945a51bc129288087ec9129f` (Active LTS "Lithium", includes Nov 11, 2026 security release patches). Preserved `nginx:1.30.7-alpine` runtime stage in `Dockerfile.client`.
+- **Native addon compatibility:** `better-sqlite3@^11.7.0` failed to compile on Node 26 due to removed V8 APIs (`v8::Object::GetPrototype`, `v8::Context::GetIsolate`, `v8::PropertyCallbackInfo::This`). Upgraded `server/package.json` to `better-sqlite3@^13.2.0` (which uses N-API via `node-addon-api@^8.0.0`, requires `node >= 22`, and builds cleanly on Node 26).
+- **Dockerfile.api deps stage:** Changed Stage 1 (`deps`) from `RUN npm ci` to `RUN npm ci --ignore-scripts` (matching `Dockerfile.client`) because `better-sqlite3@13.2.0` always runs `node-gyp rebuild` on install and Stage 1 has no Python/C++ toolchain; Stage 3 (`production`) installs `python3 make g++` and compiles `better-sqlite3` via `npm ci --omit=dev && npm rebuild better-sqlite3`.
+- **CI guard:** Added `node -v == v26.14.0` assertion to `Build and push API image` in `.github/workflows/deploy.yml` (mirroring the `nginx -v` check on `apex-client`).
+- **Key files:** `Dockerfile.api`, `Dockerfile.client`, `server/package.json`, `package-lock.json`, `.github/workflows/deploy.yml`.
+
+### 2026-12-04 — Full Security Dependency Patching & GitHub Actions Node 24 Upgrade
+- **Vulnerability remediation (90 Dependabot alerts → 0 OSV/GHSA vulns across 317 locked packages):**
+  - Updated `server/package.json`: `axios@^1.21.1` (pulls `follow-redirects@1.16.3`, `form-data@4.0.6`), `express@^4.22.3` (pulls `proxy-addr@2.0.8`, `body-parser@1.20.9`, `qs@6.16.2` while avoiding Express 5 wildcard route breaking changes), `node-cron@^4.6.0` (zero dependencies — eliminates `uuid@8.3.2`), `tsx@^4.23.15` (pulls `esbuild@0.28.2`), `vitest@^4.1.12` (pulls `@vitest/mocker@4.1.12`, removes `tinypool` and nested `vite@5`/`esbuild@0.21.5`). Preserved `better-sqlite3@^13.2.0` for Node 26 compatibility.
+  - Updated `client/package.json`: `react-router-dom@^7.18.7` (pulls `react-router@7.18.7`), `vite@^6.4.6` (pulls `postcss@8.5.34`, `nanoid@3.3.20`, `source-map-js@1.2.4`). Transitive `npm update` also bumped `@babel/core@7.29.13`, `browserslist@4.29.6`, `baseline-browser-mapping@2.11.40`. Zero `overrides` needed.
+  - Updated `server/src/services/scheduler.ts` to import `type ScheduledTask` directly from `node-cron` (v4 ships built-in TypeScript types instead of a `cron` namespace).
+- **Public repo hygiene:** Rewrote all 323 `package-lock.json` resolved tarball URLs from the local corp npm mirror back to `https://registry.npmjs.org/` and verified zero internal URLs remain.
+- **GitHub Actions Node 24 runner upgrade:** Upgraded `.github/workflows/deploy.yml` from `actions/checkout@v4` to `actions/checkout@v7` and `azure/login@v2` to `azure/login@v3` (both verified `using: node24` with unchanged inputs).
+- **Verification:** Clean typecheck and build across `shared`, `server`, and `client`; 82/82 Vitest tests passing on Vitest v4.1.12; 0/317 vulnerabilities in OSV/GHSA batch audit; both `Dockerfile.api` and `Dockerfile.client` built and passed end-to-end runtime smoke tests (`node v26.14.0`, `nginx/1.30.7`, `/data/apex.db` initialized, HTTP 200 on `/`, direct `/api/health`, and proxied `/api/health`).
+- **Key files:** `server/package.json`, `client/package.json`, `package-lock.json`, `server/src/services/scheduler.ts`, `.github/workflows/deploy.yml`.
