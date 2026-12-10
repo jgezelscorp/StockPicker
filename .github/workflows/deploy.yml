@@ -166,7 +166,10 @@ jobs:
             HEALTH=$(az containerapp revision show \
               --resource-group "$AZURE_RG" --name apex-client --revision "$REVISION" \
               --query properties.healthState --output tsv)
-            if [[ "$HEALTH" == "Healthy" ]] && \
+            ACTIVE_REVISIONS=$(az containerapp revision list \
+              --resource-group "$AZURE_RG" --name apex-client --all \
+              --query "[?properties.active].name" --output tsv)
+            if [[ "$HEALTH" == "Healthy" && "$ACTIVE_REVISIONS" == "$REVISION" ]] && \
               jq --exit-status --arg revision "$REVISION" \
                 '.properties.latestReadyRevisionName == $revision and
                  .properties.configuration.activeRevisionsMode == "Single" and
@@ -180,10 +183,6 @@ jobs:
             sleep 5
           done
           [[ "$READY" == "true" ]]
-          ACTIVE_REVISIONS=$(az containerapp revision list \
-            --resource-group "$AZURE_RG" --name apex-client --all \
-            --query "[?properties.active].name" --output tsv)
-          [[ "$ACTIVE_REVISIONS" == "$REVISION" ]]
           CLIENT_FQDN=$(az containerapp show \
             --resource-group "$AZURE_RG" \
             --name apex-client \
