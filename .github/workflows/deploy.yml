@@ -9,6 +9,12 @@ on:
       - '*.md'
       - '.gitignore'
   workflow_dispatch:
+    inputs:
+      clientOnly:
+        description: Update only the existing frontend container app
+        type: boolean
+        required: false
+        default: false
 
 permissions:
   id-token: write
@@ -20,16 +26,17 @@ jobs:
 
     steps:
       - name: Checkout code
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       - name: Azure Login (OIDC)
-        uses: azure/login@v2
+        uses: azure/login@v3
         with:
           client-id: ${{ secrets.AZURE_CLIENT_ID }}
           tenant-id: ${{ secrets.AZURE_TENANT_ID }}
           subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
 
       - name: Deploy foundation (ACR + Environment)
+        if: ${{ github.event_name != 'workflow_dispatch' || !inputs.clientOnly }}
         id: foundation
         run: |
           az deployment group create \
@@ -42,24 +49,78 @@ jobs:
           ACR_LOGIN_SERVER=$(jq -r '.acrLoginServer.value' foundation-outputs.json)
           echo "acrLoginServer=${ACR_LOGIN_SERVER}" >> "$GITHUB_OUTPUT"
 
+      - name: Resolve container registry
+        id: registry
+        env:
+          AZURE_RG: ${{ secrets.AZURE_RG }}
+          CLIENT_ONLY: ${{ github.event_name == 'workflow_dispatch' && inputs.clientOnly }}
+          FOUNDATION_ACR_LOGIN_SERVER: ${{ steps.foundation.outputs.acrLoginServer }}
+        run: |
+          set -euo pipefail
+          if [[ "$CLIENT_ONLY" == "true" ]]; then
+            ACR_LOGIN_SERVER=$(az containerapp show \
+              --resource-group "$AZURE_RG" \
+              --name apex-client \
+              --query "properties.configuration.registries[0].server" \
+              --output tsv)
+          else
+            ACR_LOGIN_SERVER="$FOUNDATION_ACR_LOGIN_SERVER"
+          fi
+          [[ -n "$ACR_LOGIN_SERVER" && "$ACR_LOGIN_SERVER" != "null" ]]
+          echo "acrLoginServer=$ACR_LOGIN_SERVER" >> "$GITHUB_OUTPUT"
+          echo "acrName=${ACR_LOGIN_SERVER%%.*}" >> "$GITHUB_OUTPUT"
+
       - name: Login to ACR
-        run: az acr login --name $(echo "${{ steps.foundation.outputs.acrLoginServer }}" | cut -d'.' -f1)
+        env:
+          ACR_NAME: ${{ steps.registry.outputs.acrName }}
+        run: az acr login --name "$ACR_NAME"
 
       - name: Build and push API image
+        if: ${{ github.event_name != 'workflow_dispatch' || !inputs.clientOnly }}
+        env:
+          ACR_LOGIN_SERVER: ${{ steps.registry.outputs.acrLoginServer }}
+          IMAGE_TAG: ${{ github.sha }}
         run: |
-          docker build -f Dockerfile.api \
-            -t ${{ steps.foundation.outputs.acrLoginServer }}/apex-api:${{ github.sha }} \
-            .
-          docker push ${{ steps.foundation.outputs.acrLoginServer }}/apex-api:${{ github.sha }}
+          set -euo pipefail
+          IMAGE="$ACR_LOGIN_SERVER/apex-api:$IMAGE_TAG"
+          docker build -f Dockerfile.api -t "$IMAGE" .
+          VERSION=$(docker run --rm --entrypoint node "$IMAGE" -v)
+          echo "$VERSION"
+          [[ "$VERSION" == "v26.14.0" ]]
+          docker push "$IMAGE"
 
       - name: Build and push Client image
+        id: client
+        env:
+          ACR_LOGIN_SERVER: ${{ steps.registry.outputs.acrLoginServer }}
+          ACR_NAME: ${{ steps.registry.outputs.acrName }}
+          IMAGE_TAG: ${{ github.sha }}
         run: |
-          docker build -f Dockerfile.client \
-            -t ${{ steps.foundation.outputs.acrLoginServer }}/apex-client:${{ github.sha }} \
-            .
-          docker push ${{ steps.foundation.outputs.acrLoginServer }}/apex-client:${{ github.sha }}
+          set -euo pipefail
+          IMAGE="$ACR_LOGIN_SERVER/apex-client:$IMAGE_TAG"
+          docker build -f Dockerfile.client -t "$IMAGE" .
+          VERSION=$(docker run --rm --entrypoint nginx "$IMAGE" -v 2>&1)
+          echo "$VERSION"
+          [[ "$VERSION" == "nginx version: nginx/1.30.9" ]]
+          docker run --rm --env API_URL=http://127.0.0.1 "$IMAGE" nginx -t
+          CONTAINER_ID=$(docker run --detach \
+            --env API_URL=http://127.0.0.1 \
+            --publish 127.0.0.1::80 "$IMAGE")
+          trap 'docker rm --force "$CONTAINER_ID" > /dev/null' EXIT
+          PORT=$(docker port "$CONTAINER_ID" 80/tcp | cut -d: -f2)
+          curl --fail --silent --show-error \
+            --retry 10 --retry-delay 2 --retry-connrefused --retry-all-errors \
+            --connect-timeout 5 --max-time 10 --retry-max-time 60 \
+            --output /dev/null "http://127.0.0.1:$PORT/"
+          docker push "$IMAGE"
+          DIGEST=$(az acr repository show \
+            --name "$ACR_NAME" --image "apex-client:$IMAGE_TAG" \
+            --query digest --output tsv)
+          [[ "$DIGEST" =~ ^sha256:[a-f0-9]{64}$ ]]
+          echo "image=$ACR_LOGIN_SERVER/apex-client@$DIGEST" >> "$GITHUB_OUTPUT"
 
       - name: Deploy full infrastructure
+        if: ${{ github.event_name != 'workflow_dispatch' || !inputs.clientOnly }}
         id: infra
         run: |
           az deployment group create \
@@ -68,6 +129,7 @@ jobs:
             --parameters \
               environmentName=apex \
               imageTag=${{ github.sha }} \
+              clientImage=${{ steps.client.outputs.image }} \
               finnhubApiKey=${{ secrets.FINNHUB_API_KEY }} \
               alphaVantageApiKey="${{ secrets.ALPHA_VANTAGE_MCP_API_KEY || 'not-configured' }}" \
               azureOpenaiApiKey=${{ secrets.AZURE_OPENAI_API_KEY }} \
@@ -77,7 +139,69 @@ jobs:
             --query "properties.outputs" \
             --output json > deploy-outputs.json
 
+      - name: Update existing frontend
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.clientOnly }}
+        env:
+          AZURE_RG: ${{ secrets.AZURE_RG }}
+          CLIENT_IMAGE: ${{ steps.client.outputs.image }}
+        run: |
+          az containerapp update \
+            --resource-group "$AZURE_RG" \
+            --name apex-client \
+            --image "$CLIENT_IMAGE" \
+            --output none
+
+      - name: Check frontend and API health
+        env:
+          AZURE_RG: ${{ secrets.AZURE_RG }}
+          CLIENT_IMAGE: ${{ steps.client.outputs.image }}
+        run: |
+          set -euo pipefail
+          READY=false
+          for ATTEMPT in $(seq 1 36); do
+            APP=$(az containerapp show --resource-group "$AZURE_RG" --name apex-client --output json)
+            REVISION=$(jq -r '.properties.latestRevisionName' <<< "$APP")
+            ACTUAL_IMAGE=$(jq -r '.properties.template.containers[] | select(.name == "apex-client") | .image' <<< "$APP")
+            [[ "$ACTUAL_IMAGE" == "$CLIENT_IMAGE" ]]
+            HEALTH=$(az containerapp revision show \
+              --resource-group "$AZURE_RG" --name apex-client --revision "$REVISION" \
+              --query properties.healthState --output tsv)
+            ACTIVE_REVISIONS=$(az containerapp revision list \
+              --resource-group "$AZURE_RG" --name apex-client --all \
+              --query "[?properties.active].name" --output tsv)
+            if [[ "$HEALTH" == "Healthy" && "$ACTIVE_REVISIONS" == "$REVISION" ]] && \
+              jq --exit-status --arg revision "$REVISION" \
+                '.properties.latestReadyRevisionName == $revision and
+                 .properties.configuration.activeRevisionsMode == "Single" and
+                 (.properties.configuration.ingress.traffic | length == 1) and
+                 (.properties.configuration.ingress.traffic[0] |
+                   .weight == 100 and (.latestRevision == true or .revisionName == $revision))' \
+                <<< "$APP" > /dev/null; then
+              READY=true
+              break
+            fi
+            sleep 5
+          done
+          [[ "$READY" == "true" ]]
+          CLIENT_FQDN=$(az containerapp show \
+            --resource-group "$AZURE_RG" \
+            --name apex-client \
+            --query properties.configuration.ingress.fqdn \
+            --output tsv)
+          [[ -n "$CLIENT_FQDN" && "$CLIENT_FQDN" != "null" ]]
+          for ENDPOINT in / /api/health; do
+            echo "Checking https://$CLIENT_FQDN$ENDPOINT"
+            STATUS=$(curl --fail --silent --show-error \
+              --retry 24 --retry-delay 5 --retry-connrefused --retry-all-errors \
+              --connect-timeout 5 --max-time 15 --retry-max-time 180 \
+              --output /dev/null --write-out '%{http_code}' \
+              "https://$CLIENT_FQDN$ENDPOINT")
+            [[ "$STATUS" == "200" ]]
+          done
+          echo "Frontend and proxied API health checks passed: https://$CLIENT_FQDN"
+
       - name: Display deployment URLs
+        if: ${{ github.event_name != 'workflow_dispatch' || !inputs.clientOnly }}
         run: |
           echo "🚀 Deployment complete!"
           echo "API Internal FQDN: $(jq -r '.apiUrl.value' deploy-outputs.json)"

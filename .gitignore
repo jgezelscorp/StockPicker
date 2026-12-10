@@ -13,6 +13,7 @@ dist/
 # Environment
 .env
 .env.local
+.azure/
 
 # Local Azure deployment artifacts
 .azure/
